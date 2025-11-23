@@ -2,32 +2,25 @@ module chacha20_core (
     input  wire         clk,
     input  wire         rst_n,
     input  wire         start,
-    input  wire [255:0] key,    // 256-bit key (8 * 32-bit words)
-    input  wire [95:0]  nonce,  // 96-bit nonce (3 * 32-bit words)
-    input  wire [31:0]  counter,// 32-bit block counter
-    output reg  [511:0] keystream, // 64 bytes output block
+    input  wire [255:0] key,
+    input  wire [95:0]  nonce,
+    input  wire [31:0]  counter,
+    output reg  [511:0] keystream,
     output reg          valid
 );
 
-    // constants
     localparam [31:0] C0 = 32'h61707865;
     localparam [31:0] C1 = 32'h3320646e;
     localparam [31:0] C2 = 32'h79622d32;
     localparam [31:0] C3 = 32'h6b206574;
 
-    // state registers
     reg [31:0] state_init [0:15];
-    reg [31:0] working    [0:15];
-    reg [31:0] state_out  [0:15];
-    reg [31:0] tmp        [0:15];
-
-    reg [31:0] w0, w1, w2, w3;
+    reg [31:0] working [0:15];
+    reg [31:0] tmp [0:15];
     reg [3:0] round_idx;
     reg busy;
-
     integer i;
-
-    // rotation function
+    
     function [31:0] rotl32;
         input [31:0] x;
         input integer s;
@@ -35,6 +28,25 @@ module chacha20_core (
             rotl32 = ((x << s) | (x >> (32-s)));
         end
     endfunction
+
+    task quarter_round;
+        inout [31:0] a, b, c, d;
+        reg [31:0] new_a, new_b, new_c, new_d;
+        begin
+            new_a = a + b;
+            new_d = rotl32(d ^ new_a, 16);
+            new_c = c + new_d;
+            new_b = rotl32(b ^ new_c, 12);
+            new_a = new_a + new_b;
+            new_d = rotl32(new_d ^ new_a, 8);
+            new_c = new_c + new_d;
+            new_b = rotl32(new_b ^ new_c, 7);
+            a = new_a;
+            b = new_b;
+            c = new_c;
+            d = new_d;
+        end
+    endtask
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -45,83 +57,54 @@ module chacha20_core (
             for (i=0;i<16;i=i+1) begin
                 state_init[i] <= 32'd0;
                 working[i] <= 32'd0;
-                state_out[i] <= 32'd0;
-                tmp[i] <= 32'd0;
             end
         end else begin
             valid <= 1'b0;
             if (start && !busy) begin
-                // load initial state
                 state_init[0] <= C0;
                 state_init[1] <= C1;
                 state_init[2] <= C2;
                 state_init[3] <= C3;
-                for (i=0;i<8;i=i+1) begin
-                    state_init[4+i] <= key[i*32 +: 32];
-                end
+                for (i=0;i<8;i=i+1) state_init[4+i] <= key[i*32 +: 32];
                 state_init[12] <= counter;
                 state_init[13] <= nonce[31:0];
                 state_init[14] <= nonce[63:32];
                 state_init[15] <= nonce[95:64];
 
-                for (i=0;i<16;i=i+1) begin
-                    working[i] <= state_init[i];
-                end
+                working[0] <= C0;
+                working[1] <= C1;
+                working[2] <= C2;
+                working[3] <= C3;
+                for (i=0;i<8;i=i+1) working[4+i] <= key[i*32 +: 32];
+                working[12] <= counter;
+                working[13] <= nonce[31:0];
+                working[14] <= nonce[63:32];
+                working[15] <= nonce[95:64];
 
                 round_idx <= 4'd0;
                 busy <= 1'b1;
             end else if (busy) begin
+                // Copy working to tmp
                 for (i=0;i<16;i=i+1) tmp[i] = working[i];
-
-                // --- Column round ---
-                w0 = tmp[0] + tmp[4]; tmp[12] = rotl32(tmp[12] ^ w0, 16);
-                w3 = tmp[12] + tmp[0]; tmp[8]  = rotl32(tmp[8]  ^ w3, 12);
-                w2 = tmp[8] + tmp[12]; tmp[4]  = rotl32(tmp[4]  ^ w2, 8);
-                w1 = tmp[4] + tmp[8]; tmp[0]  = rotl32(tmp[0]  ^ w1, 7);
-
-                w0 = tmp[1] + tmp[5]; tmp[13] = rotl32(tmp[13] ^ w0, 16);
-                w3 = tmp[13] + tmp[1]; tmp[9]  = rotl32(tmp[9]  ^ w3, 12);
-                w2 = tmp[9] + tmp[13]; tmp[5]  = rotl32(tmp[5]  ^ w2, 8);
-                w1 = tmp[5] + tmp[9]; tmp[1]  = rotl32(tmp[1]  ^ w1, 7);
-
-                w0 = tmp[2] + tmp[6]; tmp[14] = rotl32(tmp[14] ^ w0, 16);
-                w3 = tmp[14] + tmp[2]; tmp[10] = rotl32(tmp[10] ^ w3, 12);
-                w2 = tmp[10] + tmp[14]; tmp[6]  = rotl32(tmp[6]  ^ w2, 8);
-                w1 = tmp[6] + tmp[10]; tmp[2]  = rotl32(tmp[2]  ^ w1, 7);
-
-                w0 = tmp[3] + tmp[7]; tmp[15] = rotl32(tmp[15] ^ w0, 16);
-                w3 = tmp[15] + tmp[3]; tmp[11] = rotl32(tmp[11] ^ w3, 12);
-                w2 = tmp[11] + tmp[15]; tmp[7]  = rotl32(tmp[7]  ^ w2, 8);
-                w1 = tmp[7] + tmp[11]; tmp[3]  = rotl32(tmp[3]  ^ w1, 7);
-
-                // --- Diagonal round ---
-                w0 = tmp[0] + tmp[5]; tmp[15] = rotl32(tmp[15] ^ w0, 16);
-                w3 = tmp[15] + tmp[0]; tmp[10] = rotl32(tmp[10] ^ w3, 12);
-                w2 = tmp[10] + tmp[15]; tmp[5]  = rotl32(tmp[5]  ^ w2, 8);
-                w1 = tmp[5] + tmp[10]; tmp[0]  = rotl32(tmp[0]  ^ w1, 7);
-
-                w0 = tmp[1] + tmp[6]; tmp[12] = rotl32(tmp[12] ^ w0, 16);
-                w3 = tmp[12] + tmp[1]; tmp[11] = rotl32(tmp[11] ^ w3, 12);
-                w2 = tmp[11] + tmp[12]; tmp[6]  = rotl32(tmp[6]  ^ w2, 8);
-                w1 = tmp[6] + tmp[11]; tmp[1]  = rotl32(tmp[1]  ^ w1, 7);
-
-                w0 = tmp[2] + tmp[7]; tmp[13] = rotl32(tmp[13] ^ w0, 16);
-                w3 = tmp[13] + tmp[2]; tmp[8]  = rotl32(tmp[8]  ^ w3, 12);
-                w2 = tmp[8] + tmp[13]; tmp[7]  = rotl32(tmp[7]  ^ w2, 8);
-                w1 = tmp[7] + tmp[8];  tmp[2]  = rotl32(tmp[2]  ^ w1, 7);
-
-                w0 = tmp[3] + tmp[4]; tmp[14] = rotl32(tmp[14] ^ w0, 16);
-                w3 = tmp[14] + tmp[3]; tmp[9]  = rotl32(tmp[9]  ^ w3, 12);
-                w2 = tmp[9] + tmp[14]; tmp[4]  = rotl32(tmp[4]  ^ w2, 8);
-                w1 = tmp[4] + tmp[9];  tmp[3]  = rotl32(tmp[3]  ^ w1, 7);
-
+                
+                // Column rounds
+                quarter_round(tmp[0], tmp[4], tmp[8], tmp[12]);
+                quarter_round(tmp[1], tmp[5], tmp[9], tmp[13]);
+                quarter_round(tmp[2], tmp[6], tmp[10], tmp[14]);
+                quarter_round(tmp[3], tmp[7], tmp[11], tmp[15]);
+                
+                // Diagonal rounds
+                quarter_round(tmp[0], tmp[5], tmp[10], tmp[15]);
+                quarter_round(tmp[1], tmp[6], tmp[11], tmp[12]);
+                quarter_round(tmp[2], tmp[7], tmp[8], tmp[13]);
+                quarter_round(tmp[3], tmp[4], tmp[9], tmp[14]);
+                
+                // Update working
                 for (i=0;i<16;i=i+1) working[i] <= tmp[i];
 
                 if (round_idx == 4'd9) begin
-                    for (i=0;i<16;i=i+1) begin
-                        state_out[i] <= working[i] + state_init[i];
-                        keystream[(i*32) +: 32] <= working[i] + state_init[i];
-                    end
+                    for (i=0;i<16;i=i+1)
+                        keystream[(i*32) +: 32] <= tmp[i] + state_init[i];
                     valid <= 1'b1;
                     busy <= 1'b0;
                 end else begin
@@ -140,7 +123,6 @@ module chacha20_xor (
     assign data_out = data_in ^ keystream;
 endmodule
 
-// Testbench
 module tb_chacha20;
     reg clk;
     reg rst_n;
@@ -190,8 +172,10 @@ module tb_chacha20;
     initial begin
         rst_n = 0;
         start = 0;
-        key = 256'h000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f;
-        nonce = 96'h000000090000004a00000000;
+        // Key in little-endian byte order for ChaCha20
+        key = 256'h1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100;
+        // Nonce in little-endian byte order
+        nonce = 96'h000000004a00000009000000;
         counter = 32'h00000001;
 
         fd = $fopen("plaintext.txt", "r");
@@ -222,20 +206,28 @@ module tb_chacha20;
         wait (valid == 1'b1);
 
         $display("==== Encryption/Decryption Test ====");
-        $display("Plaintext (ASCII):");
+        $display("\nInitial state (should match Python):");
+        $display("State[0-3]:  %08x %08x %08x %08x", uut.state_init[0], uut.state_init[1], uut.state_init[2], uut.state_init[3]);
+        $display("State[4-7]:  %08x %08x %08x %08x", uut.state_init[4], uut.state_init[5], uut.state_init[6], uut.state_init[7]);
+        $display("State[8-11]: %08x %08x %08x %08x", uut.state_init[8], uut.state_init[9], uut.state_init[10], uut.state_init[11]);
+        $display("State[12-15]: %08x %08x %08x %08x", uut.state_init[12], uut.state_init[13], uut.state_init[14], uut.state_init[15]);
+        
+        $display("\nPlaintext (ASCII):");
         for (j=0;j<64;j=j+1) begin
             if (plaintext[(j*8)+:8] != 8'd0)
                 $write("%c", plaintext[(j*8)+:8]);
         end
         $display("");
 
-        $display("Ciphertext (hex, all 64 bytes):");
-        for (j=0;j<64;j=j+1) begin
+        $display("Ciphertext (hex, first 16 bytes):");
+        for (j=0;j<16;j=j+1) begin
             $write("%02x ", ciphertext[(j*8) +: 8]);
-            if ((j+1)%16==0) $display("");
         end
+        $display("");
+        
+        $display("Expected (Python):  58 b4 ab a8 9e 1b 0e 5a 02 43 99 3f f7 65 22 90");
 
-        $display("Decrypted (ASCII):");
+        $display("\nDecrypted (ASCII):");
         for (j=0;j<64;j=j+1) begin
             if (decrypted[(j*8)+:8] != 8'd0)
                 $write("%c", decrypted[(j*8)+:8]);
